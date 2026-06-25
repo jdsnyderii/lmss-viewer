@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>SALI LMSS 2.0 — WASM-powered explorer</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+<style>
+  :root {
+    --ink: #1c1a17;
+    --paper: #faf8f4;
+    --rule: #d8d2c4;
+    --gold: #9c7a2e;
+    --crossref: #b1502f;
+    --muted: #7a7468;
+    --panel: #f1ede3;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--paper); color: var(--ink);
+    font-family: "Georgia", "Iowan Old Style", "Palatino Linotype", serif; }
+  #app { display: flex; flex-direction: column; height: 100vh; }
+
+  header { padding: 18px 28px 14px; border-bottom: 1px solid var(--rule);
+    display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+  .title-block { display: flex; align-items: baseline; gap: 14px; }
+  h1 { font-size: 19px; margin: 0; font-weight: 600; letter-spacing: 0.02em; }
+  .subtitle { font-family: "Helvetica Neue", Arial, sans-serif; font-size: 12px; color: var(--muted); letter-spacing: 0.03em; }
+  .legend { font-family: "Helvetica Neue", Arial, sans-serif; font-size: 11.5px; color: var(--muted);
+    display: flex; align-items: center; gap: 18px; }
+  .legend .swatch { display: inline-flex; align-items: center; gap: 6px; }
+  .legend .line { width: 22px; height: 0; border-top: 1.6px solid var(--ink); display: inline-block; }
+  .legend .line.cross { border-top: 1.6px dashed var(--crossref); }
+
+  .toolbar { font-family: "Helvetica Neue", Arial, sans-serif; font-size: 12px; padding: 8px 28px;
+    border-bottom: 1px solid var(--rule); display: flex; gap: 10px; align-items: center; background: var(--panel); }
+  .toolbar input { font-family: inherit; font-size: 12px; padding: 5px 9px; border: 1px solid var(--rule);
+    border-radius: 3px; width: 280px; background: var(--paper); color: var(--ink); }
+  .toolbar button { font-family: inherit; font-size: 11.5px; padding: 5px 11px; border: 1px solid var(--ink);
+    border-radius: 3px; background: transparent; color: var(--ink); cursor: pointer; }
+  .toolbar button:hover { background: var(--ink); color: var(--paper); }
+  .toolbar .status { color: var(--muted); margin-left: auto; }
+  .toolbar .status.err { color: var(--crossref); }
+
+  #canvas-wrap { flex: 1; overflow: hidden; position: relative; }
+  svg { width: 100%; height: 100%; cursor: grab; }
+  svg:active { cursor: grabbing; }
+
+  .link { fill: none; stroke: #b8b1a0; stroke-width: 1.3px; }
+  .crosslink { fill: none; stroke: var(--crossref); stroke-width: 1.3px; stroke-dasharray: 3,3; opacity: 0.75; }
+  .node circle { stroke-width: 1.4px; cursor: pointer; }
+  .node text { font-family: "Helvetica Neue", Arial, sans-serif; font-size: 12px; fill: var(--ink); }
+  .node.dim circle, .node.dim text { opacity: 0.15; }
+  .link.dim, .crosslink.dim { opacity: 0.05; }
+  .node.highlight circle { stroke: var(--crossref); stroke-width: 2.5px; }
+  .node.highlight text { font-weight: 700; fill: var(--crossref); }
+  .node.has-children circle { fill: #fff; stroke: var(--ink); }
+  .node.leaf circle { fill: var(--ink); stroke: var(--ink); }
+  .node.loading circle { fill: var(--gold); stroke: var(--gold); }
+  .node.root circle { r: 6px; fill: var(--ink); stroke: var(--ink); }
+
+  .tooltip { position: absolute; font-family: "Helvetica Neue", Arial, sans-serif; font-size: 11.5px;
+    background: var(--ink); color: var(--paper); padding: 5px 9px; border-radius: 3px;
+    pointer-events: none; opacity: 0; transition: opacity 0.1s; max-width: 280px; z-index: 10; }
+
+  .results { position: absolute; top: 8px; left: 8px; background: var(--paper); border: 1px solid var(--rule);
+    border-radius: 4px; max-height: 70vh; overflow-y: auto; width: 360px; display: none; z-index: 5;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.12); }
+  .results.show { display: block; }
+  .results .result-item { padding: 8px 12px; border-bottom: 1px solid var(--rule); cursor: pointer;
+    font-family: "Helvetica Neue", Arial, sans-serif; font-size: 12.5px; }
+  .results .result-item:hover { background: var(--panel); }
+  .results .result-item .name { font-weight: 600; }
+  .results .result-item .path { color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+  footer { font-family: "Helvetica Neue", Arial, sans-serif; font-size: 10.5px; color: var(--muted);
+    padding: 6px 28px; border-top: 1px solid var(--rule); }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="title-block">
+      <h1>SALI LMSS 2.0</h1>
+      <span class="subtitle">Full ontology &middot; sali-legal/LMSS &middot; rendered via a Rust/WASM data layer</span>
+    </div>
+    <div class="legend">
+      <span class="swatch"><span class="line"></span> primary subclass</span>
+      <span class="swatch"><span class="line cross"></span> secondary parent (DAG cross-link)</span>
+    </div>
+  </header>
+  <div class="toolbar">
+    <input id="search" type="text" placeholder="Search all 18,325 categories…" autocomplete="off">
+    <button id="resetView">Reset to top level</button>
+    <span class="status" id="status">loading wasm module…</span>
+  </div>
+  <div id="canvas-wrap">
+    <svg id="viz"></svg>
+    <div class="results" id="results"></div>
+    <div class="tooltip" id="tooltip"></div>
+  </div>
+  <footer>Tree expands lazily: each click calls into the WASM module's <code>get_node()</code> export, which reads straight out of the embedded ontology graph — nothing is pre-shipped to the browser as JSON. Search calls the WASM module's <code>search()</code> export, a linear scan over all 18,325 names. Dashed lines are real secondary OWL subClassOf parents, not decorative. Drag to pan, scroll to zoom, click a node to expand/collapse.</footer>
+</div>
+
+<script>
+const STATUS = document.getElementById("status");
+let wasm = null;
+
+async function loadWasm() {
+  const resp = await fetch("lmss.wasm");
+  if (!resp.ok) throw new Error("could not fetch lmss.wasm (HTTP " + resp.status + ")");
+  const bytes = await resp.arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  return instance.exports;
+}
+
+function readStr(exp, packed) {
+  // packed = (ptr << 32) | len, returned as a BigInt from the i64 export
+  const big = BigInt(packed);
+  const ptr = Number(big >> 32n);
+  const len = Number(big & 0xffffffffn);
+  const bytes = new Uint8Array(exp.memory.buffer, ptr, len);
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+function wasmGetNode(exp, id) {
+  const packed = exp.get_node(id);
+  return JSON.parse(readStr(exp, packed));
+}
+
+function wasmSearch(exp, query, limit) {
+  const bytes = new TextEncoder().encode(query);
+  const ptr = exp.alloc_buf(bytes.length);
+  new Uint8Array(exp.memory.buffer, ptr, bytes.length).set(bytes);
+  const packed = exp.search(ptr, bytes.length, limit);
+  return JSON.parse(readStr(exp, packed));
+}
+
+// ---------------------------------------------------------------------
+// D3 collapsible tree, nodes lazily hydrated from WASM on expand
+// ---------------------------------------------------------------------
+
+const svg = d3.select("#viz");
+const gZoom = svg.append("g");
+const gCross = gZoom.append("g");
+const gLinks = gZoom.append("g");
+const gNodes = gZoom.append("g");
+const tooltip = d3.select("#tooltip");
+const resultsBox = d3.select("#results");
+
+const dx = 26, dy = 220;
+const treeLayout = d3.tree()
+  .nodeSize([dx, dy])
+  .separation((a, b) => (a.parent === b.parent ? 1.4 : 2.2));
+
+const zoom = d3.zoom().scaleExtent([0.2, 3]).on("zoom", (event) => {
+  gZoom.attr("transform", event.transform);
+});
+svg.call(zoom);
+
+let root = null; // d3.hierarchy root, built lazily
+
+function makeStub(nodeData, parentStub) {
+  // nodeData: {id, name, childCount, extraParentCount} OR full {id,name,parent,children,extraParents}
+  return {
+    id: nodeData.id,
+    name: nodeData.name,
+    childCount: nodeData.childCount !== undefined ? nodeData.childCount : (nodeData.children ? nodeData.children.length : 0),
+    hydrated: false,
+    rawChildren: nodeData.children || null,
+    extraParents: nodeData.extraParents || [],
+    children: null,
+    _children: null,
+    parentStub: parentStub || null,
+  };
+}
+
+async function hydrate(stub) {
+  if (stub.hydrated) return;
+  const data = wasmGetNode(wasm, stub.id);
+  stub.extraParents = data.extraParents || [];
+  const kids = (data.children || []).map(c => makeStub(c, stub));
+  stub._children = kids;
+  stub.hydrated = true;
+}
+
+async function init() {
+  const rootData = wasmGetNode(wasm, 0);
+  const rootStub = makeStub(rootData, null);
+  rootStub.hydrated = true;
+  rootStub._children = (rootData.children || []).map(c => makeStub(c, rootStub));
+
+  root = d3.hierarchy(rootStub, d => d.children);
+  root.x0 = 0; root.y0 = 0;
+  root.data._d3node = root;
+  update(root);
+  centerView();
+}
+
+let i = 0;
+
+function getWrapSize() {
+  const wrap = document.getElementById("canvas-wrap");
+  return [wrap.clientWidth, wrap.clientHeight];
+}
+
+async function toggle(d) {
+  const stub = d.data;
+  if (d.children) {
+    d._children = d.children;
+    d.children = null;
+    update(d);
+    return;
+  }
+  if (stub.childCount === 0) return;
+
+  // show loading state immediately
+  d3.select(`#nid-${stub.id}`).classed("loading", true);
+  await hydrate(stub);
+
+  d.children = stub._children.map(childStub => {
+    const node = d3.hierarchy(childStub, c => c.children);
+    node.parent = d;
+    node.depth = d.depth + 1;
+    node.data._d3node = node;
+    return node;
+  });
+  update(d);
+}
+
+function diagonal(s, t) {
+  return `M${s.y},${s.x} C${(s.y+t.y)/2},${s.x} ${(s.y+t.y)/2},${t.x} ${t.y},${t.x}`;
+}
+
+function nodeClass(d) {
+  if (!d.parent) return "root";
+  if (d.children) return "has-children";
+  if (d.data.childCount > 0) return "has-children";
+  return "leaf";
+}
+
+function update(source) {
+  const nodes = root.descendants();
+  const links = root.links();
+  treeLayout(root);
+
+  const transition = svg.transition().duration(300);
+
+  const node = gNodes.selectAll("g.node").data(nodes, d => d.data.id);
+
+  const nodeEnter = node.enter().append("g")
+    .attr("id", d => `nid-${d.data.id}`)
+    .attr("class", d => "node " + nodeClass(d))
+    .attr("transform", () => `translate(${source.y0||0},${source.x0||0})`)
+    .on("click", (event, d) => toggle(d))
+    .on("mouseenter", (event, d) => showTooltip(event, d))
+    .on("mousemove", moveTooltip)
+    .on("mouseleave", hideTooltip);
+
+  nodeEnter.append("circle").attr("r", 4.5);
+  nodeEnter.append("text")
+    .attr("dy", "0.32em")
+    .attr("x", d => nodeClass(d) !== "leaf" ? -9 : 9)
+    .attr("text-anchor", d => nodeClass(d) !== "leaf" ? "end" : "start")
+    .text(d => d.data.name + (d.data.childCount > 0 ? ` (${d.data.childCount})` : ""));
+
+  const nodeUpdate = node.merge(nodeEnter);
+  nodeUpdate.attr("class", d => "node " + nodeClass(d));
+  nodeUpdate.transition(transition).attr("transform", d => `translate(${d.y},${d.x})`);
+
+  node.exit().transition(transition).remove()
+    .attr("transform", () => `translate(${source.y},${source.x})`).attr("opacity", 0);
+
+  const link = gLinks.selectAll("path.link").data(links, d => d.target.data.id);
+  const linkEnter = link.enter().append("path").attr("class", "link")
+    .attr("d", () => { const o = {x: source.x0||0, y: source.y0||0}; return diagonal(o, o); });
+  link.merge(linkEnter).transition(transition).attr("d", d => diagonal(d.source, d.target));
+  link.exit().transition(transition).remove()
+    .attr("d", () => { const o = {x: source.x, y: source.y}; return diagonal(o, o); });
+
+  // cross-links: only between currently-visible expanded nodes
+  const posById = new Map(nodes.map(d => [d.data.id, d]));
+  const crossData = [];
+  nodes.forEach(d => {
+    (d.data.extraParents || []).forEach(p => {
+      const pid = p.id !== undefined ? p.id : p;
+      if (posById.has(pid)) crossData.push({source: pid, target: d.data.id});
+    });
+  });
+  const cross = gCross.selectAll("path.crosslink").data(crossData, d => d.source + "->" + d.target);
+  cross.exit().remove();
+  const crossEnter = cross.enter().append("path").attr("class", "crosslink");
+  cross.merge(crossEnter).attr("d", d => {
+    const s = posById.get(d.source), t = posById.get(d.target);
+    if (!s || !t) return null;
+    return diagonal({x: s.x, y: s.y}, {x: t.x, y: t.y});
+  });
+
+  nodes.forEach(d => { d.x0 = d.x; d.y0 = d.y; });
+}
+
+function showTooltip(event, d) {
+  const kind = d.data.childCount > 0 ? `${d.data.childCount} subcategories — click to toggle` : "leaf category";
+  tooltip.html(`<strong>${escapeHtml(d.data.name)}</strong><br>${kind}`);
+  tooltip.style("opacity", 1);
+  moveTooltip(event);
+}
+function moveTooltip(event) {
+  const rect = document.getElementById("canvas-wrap").getBoundingClientRect();
+  tooltip.style("left", (event.clientX - rect.left + 14) + "px").style("top", (event.clientY - rect.top + 10) + "px");
+}
+function hideTooltip() { tooltip.style("opacity", 0); }
+function escapeHtml(s) { return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+
+function centerView() {
+  const [w, h] = getWrapSize();
+  const t = d3.zoomIdentity.translate(40, h/2).scale(0.95);
+  svg.call(zoom.transform, t);
+}
+window.addEventListener("resize", centerView);
+
+document.getElementById("resetView").addEventListener("click", async () => {
+  resultsBox.classed("show", false);
+  await init();
+});
+
+// ---------------------------------------------------------------------
+// Search — expands the path to each match so it's visible in the tree
+// ---------------------------------------------------------------------
+
+let searchTimer = null;
+document.getElementById("search").addEventListener("input", (e) => {
+  clearTimeout(searchTimer);
+  const q = e.target.value.trim();
+  if (!q) { resultsBox.classed("show", false); return; }
+  searchTimer = setTimeout(() => runSearch(q), 120);
+});
+
+function runSearch(q) {
+  const matches = wasmSearch(wasm, q, 40);
+  resultsBox.classed("show", true);
+  resultsBox.html("");
+  if (matches.length === 0) {
+    resultsBox.append("div").attr("class", "result-item").text("No matches");
+    return;
+  }
+  matches.forEach(m => {
+    const item = resultsBox.append("div").attr("class", "result-item");
+    item.append("div").attr("class", "name").text(m.name);
+    item.append("div").attr("class", "path").text(m.path.join(" › "));
+    item.on("click", () => focusNode(m.id));
+  });
+}
+
+async function focusNode(id) {
+  // walk up via repeated get_node calls to build the ancestor chain, then expand each level
+  const chain = [];
+  let cur = id;
+  while (cur !== null && cur !== undefined) {
+    const data = wasmGetNode(wasm, cur);
+    chain.unshift(data);
+    cur = data.parent;
+  }
+  await init(); // reset
+  let d3cur = root;
+  for (let depth = 1; depth < chain.length; depth++) {
+    if (!d3cur.children) await toggle(d3cur);
+    const targetId = chain[depth].id;
+    d3cur = d3cur.children.find(c => c.data.id === targetId);
+    if (!d3cur) break;
+  }
+  resultsBox.classed("show", false);
+}
+
+// ---------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------
+
+(async () => {
+  try {
+    wasm = await loadWasm();
+    STATUS.textContent = `${wasm.node_count()} categories loaded from WASM`;
+    await init();
+  } catch (err) {
+    STATUS.textContent = "Error: " + err.message;
+    STATUS.classList.add("err");
+    console.error(err);
+  }
+})();
+</script>
+</body>
+</html>
